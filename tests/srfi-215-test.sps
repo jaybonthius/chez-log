@@ -110,3 +110,26 @@
         (thread-join other)
         (check-equal? '(((SEVERITY . 6) (MESSAGE . "main thread") (THREAD . "main"))) (received)))
       (check-equal? '(((SEVERITY . 6) (MESSAGE . "other thread"))) (drain!)))))
+
+(test "messages buffered by one thread keep their order while another enters and leaves parameterize"
+  (let ([seen '()] [seen-mutex (make-mutex)] [done? #f])
+    (define (sink m)
+      (with-mutex seen-mutex (set! seen (cons (field m 'N) seen))))
+    (let ([writer (fork-thread
+                    (lambda ()
+                      (let loop ([i 0])
+                        (unless done?
+                          (send-log INFO "b" 'N i)
+                          (loop (+ i 1))))))]
+          [switcher (fork-thread
+                      (lambda ()
+                        (do ([k 0 (+ k 1)]) ((= k 20000))
+                          (parameterize ([current-log-callback sink]) (void)))))])
+      (thread-join switcher)
+      (set! done? #t)
+      (thread-join writer)
+      (parameterize ([current-log-callback sink]) (void))
+      (let loop ([ns (reverse seen)] [previous -1] [out-of-order 0])
+        (if (null? ns)
+            (check-equal? 0 out-of-order)
+            (loop (cdr ns) (car ns) (if (< (car ns) previous) (+ out-of-order 1) out-of-order)))))))

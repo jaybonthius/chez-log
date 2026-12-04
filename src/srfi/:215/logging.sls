@@ -56,13 +56,16 @@
            messages]))))
 
   ;; parameterize sets the value through the filter on entry and on exit,
-  ;; so a restored callback also receives what was buffered meanwhile.
+  ;; so a restored callback also receives what was buffered meanwhile. The
+  ;; default is left its buffer: taking it and sending it back would put
+  ;; another thread's newer messages before its older ones.
   (define current-log-callback
     (make-thread-parameter default-callback
       (lambda (callback)
         (unless (procedure? callback)
           (assertion-violation 'current-log-callback "not a procedure" callback))
-        (for-each callback (take-buffered!))
+        (unless (eq? callback default-callback)
+          (for-each callback (take-buffered!)))
         callback)))
 
   (define current-log-fields
