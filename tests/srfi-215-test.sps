@@ -10,7 +10,10 @@
 
 (define (drain!)
   (let-values ([(callback received) (collector)])
-    (parameterize ([current-log-callback callback]) (received))))
+    (let ([previous (current-log-callback)])
+      (current-log-callback callback)
+      (current-log-callback previous)
+      (received))))
 
 (define-syntax raised
   (syntax-rules ()
@@ -93,42 +96,53 @@
   (check-equal? '() (current-log-fields)))
 
 (test "a parameterize in one thread is not seen by another"
-  (let ([m (make-mutex)] [c (make-condition)] [stage 0])
+  (let ([m (make-mutex)] [c (make-condition)] [stage 0] [seen #f])
     (define (wait-for n) (with-mutex m (let loop () (unless (>= stage n) (condition-wait c m) (loop)))))
     (define (advance! n) (with-mutex m (set! stage n) (condition-broadcast c)))
-    (let ([other (fork-thread
-                   (lambda ()
-                     (wait-for 1)
-                     (send-log INFO "other thread")
-                     (advance! 2)))])
-      (let-values ([(callback received) (collector)])
+    (let-values ([(callback received) (collector)])
+      (let ([other (fork-thread
+                     (lambda ()
+                       (wait-for 1)
+                       (set! seen (list (eq? callback (current-log-callback)) (current-log-fields)))
+                       (advance! 2)))])
         (parameterize ([current-log-callback callback]
                        [current-log-fields '(THREAD "main")])
           (advance! 1)
-          (wait-for 2)
-          (send-log INFO "main thread"))
+          (wait-for 2))
         (thread-join other)
-        (check-equal? '(((SEVERITY . 6) (MESSAGE . "main thread") (THREAD . "main"))) (received)))
-      (check-equal? '(((SEVERITY . 6) (MESSAGE . "other thread"))) (drain!)))))
+        (check-equal? '(#f ()) seen)))))
 
-(test "messages buffered by one thread keep their order while another enters and leaves parameterize"
+(test "a callback set directly receives the buffered messages at once; one parameterized, before its first message"
+  (send-log INFO "early")
+  (let-values ([(callback received) (collector)])
+    (parameterize ([current-log-callback callback])
+      (check-equal? '() (received))
+      (send-log INFO "late"))
+    (check-equal? '("early" "late") (map (lambda (m) (field m 'MESSAGE)) (received))))
+  (send-log INFO "early")
+  (check-equal? '("early") (map (lambda (m) (field m 'MESSAGE)) (drain!))))
+
+;; A filter that waited on a mutex inside parameterize, while the mutex's
+;; holder needed a collection, stopped every thread; and the default, given
+;; back its own buffer, reordered another thread's messages.
+(test "one thread entering and leaving parameterize while another logs neither stops nor reorders them"
   (let ([seen '()] [seen-mutex (make-mutex)] [done? #f])
     (define (sink m)
-      (with-mutex seen-mutex (set! seen (cons (field m 'N) seen))))
-    (let ([writer (fork-thread
-                    (lambda ()
-                      (let loop ([i 0])
-                        (unless done?
-                          (send-log INFO "b" 'N i)
-                          (loop (+ i 1))))))]
-          [switcher (fork-thread
+      (when (field m 'N)
+        (with-mutex seen-mutex (set! seen (cons (field m 'N) seen)))))
+    (let ([switcher (fork-thread
                       (lambda ()
-                        (do ([k 0 (+ k 1)]) ((= k 20000))
-                          (parameterize ([current-log-callback sink]) (void)))))])
-      (thread-join switcher)
+                        (let loop ()
+                          (unless done?
+                            (parameterize ([current-log-callback sink])
+                              (send-log DEBUG "switch"))
+                            (loop)))))])
+      (do ([i 0 (+ i 1)]) ((= i 100000))
+        (send-log INFO "b" 'N i))
       (set! done? #t)
-      (thread-join writer)
-      (parameterize ([current-log-callback sink]) (void))
+      (thread-join switcher)
+      (current-log-callback sink)
+      (current-log-callback (lambda (m) (void)))
       (let loop ([ns (reverse seen)] [previous -1] [out-of-order 0])
         (if (null? ns)
             (check-equal? 0 out-of-order)

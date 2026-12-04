@@ -55,17 +55,32 @@
            (set! buffer-count 0)
            messages]))))
 
-  ;; parameterize sets the value through the filter on entry and on exit,
-  ;; so a restored callback also receives what was buffered meanwhile. The
-  ;; default is left its buffer: taking it and sending it back would put
-  ;; another thread's newer messages before its older ones.
+  ;; Callbacks receive buffered messages in the order they were buffered,
+  ;; however many threads take them.
+  (define delivery-mutex (make-mutex))
+
+  (define (deliver-buffered! callback)
+    (with-mutex delivery-mutex
+      (for-each callback (take-buffered!))))
+
+  (define (in-critical-section?)
+    (let ([count (disable-interrupts)])
+      (enable-interrupts)
+      (fx> count 1)))
+
+  ;; parameterize runs the filter in a critical section, with collection
+  ;; disabled, so a callback waiting there on a mutex whose holder needs a
+  ;; collection deadlocks every thread; buffered messages then wait for the
+  ;; callback's first message. The default is left its buffer: taking it
+  ;; and sending it back would put another thread's newer messages before
+  ;; its older ones.
   (define current-log-callback
     (make-thread-parameter default-callback
       (lambda (callback)
         (unless (procedure? callback)
           (assertion-violation 'current-log-callback "not a procedure" callback))
-        (unless (eq? callback default-callback)
-          (for-each callback (take-buffered!)))
+        (unless (or (eq? callback default-callback) (in-critical-section?))
+          (deliver-buffered! callback))
         callback)))
 
   (define current-log-fields
@@ -79,6 +94,9 @@
       (assertion-violation 'send-log "not a severity from 0 to 7" severity))
     (unless (string? message)
       (assertion-violation 'send-log "not a string" message))
-    ((current-log-callback)
-     (cons* (cons 'SEVERITY severity) (cons 'MESSAGE message)
-            (fields->alist 'send-log (append fields (current-log-fields)))))))
+    (let ([callback (current-log-callback)]
+          [entry (cons* (cons 'SEVERITY severity) (cons 'MESSAGE message)
+                   (fields->alist 'send-log (append fields (current-log-fields))))])
+      (unless (or (eq? callback default-callback) (fx= buffer-count 0))
+        (deliver-buffered! callback))
+      (callback entry))))

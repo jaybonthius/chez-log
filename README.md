@@ -22,7 +22,7 @@
 |---|---|
 | `(send-log severity message key value ...)` | builds a message, an association list of `SEVERITY`, `MESSAGE`, the keys and values given, then `(current-log-fields)`, and hands it to `(current-log-callback)`. A value that is `#f` is dropped; a string, exact integer, bytevector or condition is kept; anything else is `write`n to a string. Raises `&assertion` for a severity other than 0 to 7, a message that is not a string, an odd field list or a key that is not a symbol |
 | `EMERGENCY` `ALERT` `CRITICAL` `ERROR` `WARNING` `NOTICE` `INFO` `DEBUG` | the severities 0 to 7, most severe first |
-| `current-log-callback` | a thread parameter holding the procedure each message is handed to. Until a callback is set, the default keeps the last 100 messages, and the next callback set or `parameterize`d receives them first. A thread forked before the callback is set keeps the default |
+| `current-log-callback` | a thread parameter holding the procedure each message is handed to. Until a callback is set, the default keeps the last 100 messages, in order. A callback set directly receives them at once; one set by `parameterize` receives them before its first message, since `parameterize` sets a parameter with collection disabled, where a callback that waits could stop every thread. A thread forked before the callback is set keeps the default |
 | `current-log-fields` | a thread parameter holding keys and values added to every message, `()` at first |
 | `(log-message-ref message key)`, `(log-message-ref message key default)` | the value of a field, or `default`, `#f` if not given |
 | `(severity-name severity)` | `"emergency"` to `"debug"` |
